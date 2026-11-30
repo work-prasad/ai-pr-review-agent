@@ -1,4 +1,3 @@
-
 import { Test, TestingModule } from '@nestjs/testing';
 import { ConfigService } from '@nestjs/config';
 import { readFileSync } from 'node:fs';
@@ -29,9 +28,7 @@ describe('GithubService', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
 
-    vi.mocked(readFileSync).mockReturnValue(
-      'test-private-key',
-    );
+    vi.mocked(readFileSync).mockReturnValue('test-private-key');
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -48,5 +45,158 @@ describe('GithubService', () => {
 
   it('should be defined', () => {
     expect(service).toBeDefined();
+  });
+
+  it('should return an installation-authenticated Octokit client', async () => {
+    const mockOctokit = {} as never;
+
+    const getInstallationOctokitSpy = vi
+      .spyOn(service.getApp(), 'getInstallationOctokit')
+      .mockResolvedValue(mockOctokit);
+
+    await expect(service.getInstallationOctokit(186143503)).resolves.toBe(
+      mockOctokit,
+    );
+
+    expect(getInstallationOctokitSpy).toHaveBeenCalledWith(186143503);
+  });
+
+  it('should reject an installation ID of zero', () => {
+    expect(() => service.getInstallationOctokit(0)).toThrow(
+      'Installation ID must be a valid positive integer',
+    );
+  });
+
+  it('should reject a negative installation ID', () => {
+    expect(() => service.getInstallationOctokit(-123)).toThrow(
+      'Installation ID must be a valid positive integer',
+    );
+  });
+
+  it('should fetch pull request details from GitHub', async () => {
+    const mockPullRequest = {
+      number: 1,
+      title: 'Test pull request',
+      state: 'open',
+      html_url:
+        'https://github.com/work-prasad/enterprise-workflow-platform/pull/1',
+    };
+
+    const mockOctokit = {
+      request: vi.fn().mockResolvedValue({
+        data: mockPullRequest,
+      }),
+    };
+
+    vi.spyOn(service, 'getInstallationOctokit').mockResolvedValue(
+      mockOctokit as never,
+    );
+
+    await expect(
+      service.getPullRequest(
+        186143503,
+        'work-prasad',
+        'enterprise-workflow-platform',
+        1,
+      ),
+    ).resolves.toEqual(mockPullRequest);
+
+    expect(mockOctokit.request).toHaveBeenCalledWith(
+      'GET /repos/{owner}/{repo}/pulls/{pull_number}',
+      {
+        owner: 'work-prasad',
+        repo: 'enterprise-workflow-platform',
+        pull_number: 1,
+      },
+    );
+  });
+
+  it('should fetch changed files from a pull request', async () => {
+    const mockFiles = [
+      {
+        filename: 'src/app.service.ts',
+        status: 'modified',
+        additions: 5,
+        deletions: 2,
+        changes: 7,
+        patch: '@@ -1,2 +1,5 @@',
+      },
+    ];
+
+    const mockOctokit = {
+      request: vi.fn().mockResolvedValue({
+        data: mockFiles,
+      }),
+    };
+
+    vi.spyOn(service, 'getInstallationOctokit').mockResolvedValue(
+      mockOctokit as never,
+    );
+
+    await expect(
+      service.getPullRequestFiles(
+        186143503,
+        'work-prasad',
+        'enterprise-workflow-platform',
+        1,
+      ),
+    ).resolves.toEqual(mockFiles);
+
+    expect(mockOctokit.request).toHaveBeenCalledWith(
+      'GET /repos/{owner}/{repo}/pulls/{pull_number}/files',
+      {
+        owner: 'work-prasad',
+        repo: 'enterprise-workflow-platform',
+        pull_number: 1,
+        per_page: 100,
+        page: 1,
+      },
+    );
+  });
+
+  it('should fetch all pages when a pull request has more than 100 changed files', async () => {
+    const firstPage = Array.from({ length: 100 }, (_, index) => ({
+      filename: `src/file-${index}.ts`,
+    }));
+
+    const secondPage = [
+      {
+        filename: 'src/file-100.ts',
+      },
+    ];
+
+    const mockOctokit = {
+      request: vi
+        .fn()
+        .mockResolvedValueOnce({ data: firstPage })
+        .mockResolvedValueOnce({ data: secondPage }),
+    };
+
+    vi.spyOn(service, 'getInstallationOctokit').mockResolvedValue(
+      mockOctokit as never,
+    );
+
+    const result = await service.getPullRequestFiles(
+      186143503,
+      'work-prasad',
+      'enterprise-workflow-platform',
+      1,
+    );
+
+    expect(result).toHaveLength(101);
+
+    expect(mockOctokit.request).toHaveBeenCalledTimes(2);
+
+    expect(mockOctokit.request).toHaveBeenNthCalledWith(
+      2,
+      'GET /repos/{owner}/{repo}/pulls/{pull_number}/files',
+      {
+        owner: 'work-prasad',
+        repo: 'enterprise-workflow-platform',
+        pull_number: 1,
+        per_page: 100,
+        page: 2,
+      },
+    );
   });
 });
