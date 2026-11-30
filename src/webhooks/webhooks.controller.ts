@@ -1,4 +1,3 @@
-
 import {
   BadRequestException,
   Controller,
@@ -49,6 +48,9 @@ export class WebhooksController {
           };
           pull_request?: {
             number?: number;
+            head?: {
+              sha?: string;
+            };
           };
         }
       | undefined;
@@ -109,8 +111,12 @@ export class WebhooksController {
       const pr = pullRequest as {
         title?: string;
         body?: string | null;
+        head?: {
+          sha?: string;
+        };
       } | null;
 
+      const headSha = pr?.head?.sha;
       const context = await this.reviewOrchestrator.prepareReview(
         {
           repository: `${owner}/${repo}`,
@@ -120,6 +126,27 @@ export class WebhooksController {
         },
         Array.isArray(rawChangedFiles) ? rawChangedFiles : [],
       );
+
+      const reviewOutput =
+        await this.reviewOrchestrator.executePreparedReview(context);
+
+      const comments =
+        this.reviewOrchestrator.buildReviewComments(reviewOutput);
+
+      if (comments.length > 0) {
+        if (!headSha) {
+          throw new Error('Pull request head SHA is unavailable');
+        }
+
+        await this.githubService.createPullRequestReview(
+          installationId,
+          owner!,
+          repo!,
+          pullNumber!,
+          headSha,
+          comments,
+        );
+      }
 
       installationAuthenticated = true;
       reviewContextPrepared = true;

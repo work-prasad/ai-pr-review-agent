@@ -150,4 +150,62 @@ describe('ReviewService', () => {
 
     expect(service.isPatchWithinLimit(file)).toBe(false);
   });
+
+    describe('getChangedLines', () => {
+    it('should extract added lines using new-file line numbers', () => {
+      const patch = [
+        '@@ -10,2 +10,4 @@',
+        ' existingLine();',
+        '+newLineOne();',
+        '+newLineTwo();',
+        ' existingLineAgain();',
+      ].join('\n');
+
+      expect(service.getChangedLines(patch)).toEqual(
+        new Set([11, 12]),
+      );
+    });
+
+    it('should ignore deleted lines', () => {
+      const patch = [
+        '@@ -10,3 +10,2 @@',
+        ' existingLine();',
+        '-deletedLine();',
+        ' existingLineAgain();',
+      ].join('\n');
+
+      expect(service.getChangedLines(patch)).toEqual(
+        new Set<number>(),
+      );
+    });
+
+    it('should handle multiple diff hunks', () => {
+      const patch = [
+        '@@ -1,2 +1,3 @@',
+        ' firstLine();',
+        '+addedFirst();',
+        ' secondLine();',
+        '@@ -20,2 +21,3 @@',
+        ' anotherLine();',
+        '+addedSecond();',
+        ' finalLine();',
+      ].join('\n');
+
+      expect(service.getChangedLines(patch)).toEqual(
+        new Set([2, 22]),
+      );
+    });
+
+    it('should ignore the no-newline marker', () => {
+      const patch = [
+        '@@ -1 +1 @@',
+        ' existingLine();',
+        '\\ No newline at end of file',
+      ].join('\n');
+
+      expect(service.getChangedLines(patch)).toEqual(
+        new Set<number>(),
+      );
+    });
+  });
 });

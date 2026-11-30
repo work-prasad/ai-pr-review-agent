@@ -199,4 +199,121 @@ describe('GithubService', () => {
       },
     );
   });
+
+
+  it('should skip creating a GitHub review when there are no comments', async () => {
+    const getInstallationOctokitSpy = vi.spyOn(
+      service,
+      'getInstallationOctokit',
+    );
+
+    await expect(
+      service.createPullRequestReview(
+        186143503,
+        'work-prasad',
+        'enterprise-workflow-platform',
+        1,
+        'abc123',
+        [],
+      ),
+    ).resolves.toBeNull();
+
+    expect(getInstallationOctokitSpy).not.toHaveBeenCalled();
+  });
+
+  it('should create a GitHub pull request review with an inline comment', async () => {
+    const mockOctokit = {
+      request: vi.fn().mockResolvedValue({
+        data: { id: 123 },
+      }),
+    };
+
+    vi.spyOn(service, 'getInstallationOctokit').mockResolvedValue(
+      mockOctokit as never,
+    );
+
+    await service.createPullRequestReview(
+      186143503,
+      'work-prasad',
+      'enterprise-workflow-platform',
+      1,
+      'abc123',
+      [
+        {
+          path: 'src/app.service.ts',
+          body: '**[P2] Missing validation**\n\nValidate the input before processing.',
+          line: 15,
+        },
+      ],
+    );
+
+    expect(mockOctokit.request).toHaveBeenCalledWith(
+      'POST /repos/{owner}/{repo}/pulls/{pull_number}/reviews',
+      {
+        owner: 'work-prasad',
+        repo: 'enterprise-workflow-platform',
+        pull_number: 1,
+        commit_id: 'abc123',
+        event: 'COMMENT',
+        comments: [
+          {
+            path: 'src/app.service.ts',
+            body: '**[P2] Missing validation**\n\nValidate the input before processing.',
+            line: 15,
+            side: 'RIGHT',
+          },
+        ],
+      },
+    );
+  });
+
+  it('should support multiline inline review comments', async () => {
+    const mockOctokit = {
+      request: vi.fn().mockResolvedValue({
+        data: { id: 124 },
+      }),
+    };
+
+    vi.spyOn(service, 'getInstallationOctokit').mockResolvedValue(
+      mockOctokit as never,
+    );
+
+    await service.createPullRequestReview(
+      186143503,
+      'work-prasad',
+      'enterprise-workflow-platform',
+      1,
+      'abc123',
+      [
+        {
+          path: 'src/app.service.ts',
+          body: 'This entire block needs attention.',
+          line: 18,
+          startLine: 15,
+        },
+      ],
+    );
+
+    expect(mockOctokit.request).toHaveBeenCalledWith(
+      'POST /repos/{owner}/{repo}/pulls/{pull_number}/reviews',
+      {
+        owner: 'work-prasad',
+        repo: 'enterprise-workflow-platform',
+        pull_number: 1,
+        commit_id: 'abc123',
+        event: 'COMMENT',
+        comments: [
+          {
+            path: 'src/app.service.ts',
+            body: 'This entire block needs attention.',
+            line: 18,
+            side: 'RIGHT',
+            start_line: 15,
+            start_side: 'RIGHT',
+          },
+        ],
+      },
+    );
+  });
+
 });

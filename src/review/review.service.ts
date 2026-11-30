@@ -1,4 +1,3 @@
-
 import { Injectable } from '@nestjs/common';
 import {
   ReviewSkill,
@@ -18,9 +17,7 @@ const MAX_PATCH_CHARACTERS = 20_000;
 
 @Injectable()
 export class ReviewService {
-  constructor(
-    private readonly skillLoaderService: SkillLoaderService,
-  ) {}
+  constructor(private readonly skillLoaderService: SkillLoaderService) {}
 
   loadReviewSkill(): Promise<ReviewSkill> {
     return this.skillLoaderService.loadSkill();
@@ -56,5 +53,45 @@ export class ReviewService {
       typeof file.patch === 'string' &&
       file.patch.length <= MAX_PATCH_CHARACTERS
     );
+  }
+
+  getChangedLines(patch: string): Set<number> {
+    const changedLines = new Set<number>();
+    const lines = patch.split('\n');
+
+    let newLineNumber = 0;
+
+    for (const line of lines) {
+      if (line.startsWith('@@')) {
+        const match = line.match(/\+(\d+)(?:,(\d+))?/);
+
+        if (!match) {
+          continue;
+        }
+
+        newLineNumber = Number(match[1]);
+        continue;
+      }
+
+      if (line.startsWith('\\')) {
+        continue;
+      }
+
+      if (line.startsWith('+')) {
+        changedLines.add(newLineNumber);
+        newLineNumber++;
+        continue;
+      }
+
+      if (line.startsWith('-')) {
+        continue;
+      }
+
+      if (line.startsWith(' ')) {
+        newLineNumber++;
+      }
+    }
+
+    return changedLines;
   }
 }

@@ -19,10 +19,13 @@ describe('WebhooksController', () => {
     getInstallationOctokit: vi.fn(),
     getPullRequest: vi.fn(),
     getPullRequestFiles: vi.fn(),
+    createPullRequestReview: vi.fn(),
   };
 
   const reviewOrchestratorMock = {
     prepareReview: vi.fn(),
+    executePreparedReview: vi.fn(),
+    buildReviewComments: vi.fn(),
   };
 
   const pullRequest = {
@@ -32,6 +35,9 @@ describe('WebhooksController', () => {
     state: 'open',
     html_url:
       'https://github.com/work-prasad/enterprise-workflow-platform/pull/1',
+    head: {
+      sha: 'abc123def456',
+    },
   };
 
   const rawChangedFiles = [
@@ -94,6 +100,32 @@ describe('WebhooksController', () => {
     githubServiceMock.getPullRequest.mockResolvedValue(pullRequest);
     githubServiceMock.getPullRequestFiles.mockResolvedValue(rawChangedFiles);
     reviewOrchestratorMock.prepareReview.mockResolvedValue(preparedContext);
+    reviewOrchestratorMock.executePreparedReview.mockResolvedValue({
+      findings: [
+        {
+          title: 'Missing authorization check',
+          severity: 'P1',
+          confidence: 0.95,
+          category: 'authentication_authorization',
+          filePath: 'src/auth/auth.service.ts',
+          line: 10,
+          endLine: 10,
+          description: 'Authorization is not checked.',
+          impact: 'Unauthorized access may occur.',
+          suggestion: 'Verify the user permissions.',
+        },
+      ],
+    });
+
+    reviewOrchestratorMock.buildReviewComments.mockReturnValue([
+      {
+        path: 'src/auth/auth.service.ts',
+        body: '**Missing authorization check**',
+        line: 10,
+      },
+    ]);
+
+    githubServiceMock.createPullRequestReview.mockResolvedValue({});
 
     const module: TestingModule = await Test.createTestingModule({
       controllers: [WebhooksController],
@@ -179,7 +211,46 @@ describe('WebhooksController', () => {
         },
       ],
     });
+    expect(reviewOrchestratorMock.executePreparedReview).toHaveBeenCalledOnce();
+    expect(reviewOrchestratorMock.executePreparedReview).toHaveBeenCalledWith(
+      preparedContext,
+    );
+
+    expect(reviewOrchestratorMock.buildReviewComments).toHaveBeenCalledOnce();
+
+    expect(githubServiceMock.createPullRequestReview).toHaveBeenCalledOnce();
+    expect(githubServiceMock.createPullRequestReview).toHaveBeenCalledWith(
+      123,
+      'work-prasad',
+      'enterprise-workflow-platform',
+      1,
+      'abc123def456',
+      [
+        {
+          path: 'src/auth/auth.service.ts',
+          body: '**Missing authorization check**',
+          line: 10,
+        },
+      ],
+    );
   });
+
+  it('should not publish a GitHub review when there are no findings', async () => {
+  reviewOrchestratorMock.executePreparedReview.mockResolvedValue({
+    findings: [],
+  });
+
+  reviewOrchestratorMock.buildReviewComments.mockReturnValue([]);
+
+  await controller.handleGitHubWebhook(
+    createRequest(),
+    'valid-signature',
+    'pull_request',
+  );
+
+  expect(reviewOrchestratorMock.executePreparedReview).toHaveBeenCalledOnce();
+  expect(githubServiceMock.createPullRequestReview).not.toHaveBeenCalled();
+});
 
   it('should reject a pull request webhook without installation ID', async () => {
     const payload = {
