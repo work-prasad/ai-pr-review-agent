@@ -11,12 +11,14 @@ import type { RawBodyRequest } from '@nestjs/common';
 import type { Request } from 'express';
 import { WebhooksService } from './webhooks.service.js';
 import { GithubService } from '../github/github.service.js';
+import { ReviewOrchestratorService } from '../review/review-orchestrator/review-orchestrator.service.js';
 
 @Controller('webhooks')
 export class WebhooksController {
   constructor(
     private readonly webhooksService: WebhooksService,
     private readonly githubService: GithubService,
+    private readonly reviewOrchestrator: ReviewOrchestratorService,
   ) {}
 
   @Post('github')
@@ -46,6 +48,9 @@ export class WebhooksController {
           };
           pull_request?: {
             number?: number;
+            head?: {
+              sha?: string;
+            };
           };
         }
       | undefined;
@@ -76,7 +81,17 @@ export class WebhooksController {
 
     let installationAuthenticated = false;
     let pullRequest: unknown = null;
-    let changedFiles: unknown = null;
+    let reviewContextPrepared = false;
+    let changedFileCount = 0;
+    let reviewableFileCount = 0;
+    let changedFiles: {
+      filename: string;
+      status: string;
+      additions: number;
+      deletions: number;
+      changes: number;
+      patchAvailable: boolean;
+    }[] = [];
 
     if (supported && installationId !== undefined) {
       pullRequest = await this.githubService.getPullRequest(
@@ -86,14 +101,69 @@ export class WebhooksController {
         pullNumber!,
       );
 
-      changedFiles = await this.githubService.getPullRequestFiles(
+      const rawChangedFiles = await this.githubService.getPullRequestFiles(
         installationId,
         owner!,
         repo!,
         pullNumber!,
       );
 
+      const pr = pullRequest as {
+        title?: string;
+        body?: string | null;
+        head?: {
+          sha?: string;
+        };
+      } | null;
+
+      const headSha = pr?.head?.sha;
+      const context = await this.reviewOrchestrator.prepareReview(
+        {
+          repository: `${owner}/${repo}`,
+          pullNumber: pullNumber!,
+          title: pr?.title ?? '',
+          description: pr?.body ?? undefined,
+        },
+        Array.isArray(rawChangedFiles) ? rawChangedFiles : [],
+      );
+
+      const reviewOutput =
+        await this.reviewOrchestrator.executePreparedReview(context);
+
+      const comments =
+        this.reviewOrchestrator.buildReviewComments(reviewOutput);
+
+      if (comments.length > 0) {
+        if (!headSha) {
+          throw new Error('Pull request head SHA is unavailable');
+        }
+
+        await this.githubService.createPullRequestReview(
+          installationId,
+          owner!,
+          repo!,
+          pullNumber!,
+          headSha,
+          comments,
+        );
+      }
+
       installationAuthenticated = true;
+      reviewContextPrepared = true;
+      reviewableFileCount = context.changedFiles.length;
+
+      changedFileCount = Array.isArray(rawChangedFiles)
+        ? rawChangedFiles.length
+        : 0;
+
+      changedFiles = context.changedFiles.map((file) => ({
+        filename: file.filename,
+        status: file.status,
+        additions: file.additions,
+        deletions: file.deletions,
+        changes: file.changes,
+        patchAvailable: Boolean(file.patch),
+      }));
     }
 
     const pr = pullRequest as {
@@ -102,15 +172,6 @@ export class WebhooksController {
       state?: string;
       html_url?: string;
     } | null;
-
-    const files = changedFiles as Array<{
-      filename?: string;
-      status?: string;
-      additions?: number;
-      deletions?: number;
-      changes?: number;
-      patch?: string;
-    }> | null;
 
     return {
       received: true,
@@ -126,16 +187,10 @@ export class WebhooksController {
             htmlUrl: pr.html_url,
           }
         : null,
-      changedFileCount: files?.length ?? 0,
-      changedFiles:
-        files?.map((file) => ({
-          filename: file.filename,
-          status: file.status,
-          additions: file.additions,
-          deletions: file.deletions,
-          changes: file.changes,
-          patchAvailable: Boolean(file.patch),
-        })) ?? null,
+      reviewContextPrepared,
+      changedFileCount,
+      reviewableFileCount,
+      changedFiles,
     };
   }
 }

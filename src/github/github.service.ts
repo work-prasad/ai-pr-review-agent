@@ -3,6 +3,13 @@ import { ConfigService } from '@nestjs/config';
 import { App } from '@octokit/app';
 import { readFileSync } from 'node:fs';
 
+export interface PullRequestReviewComment {
+  path: string;
+  body: string;
+  line: number;
+  startLine?: number;
+}
+
 @Injectable()
 export class GithubService {
   private readonly githubApp: App;
@@ -95,5 +102,43 @@ export class GithubService {
     }
 
     return files;
+  }
+
+  async createPullRequestReview(
+    installationId: number,
+    owner: string,
+    repo: string,
+    pullNumber: number,
+    commitId: string,
+    comments: PullRequestReviewComment[],
+  ): Promise<unknown> {
+    if (comments.length === 0) {
+      return null;
+    }
+
+    const octokit = await this.getInstallationOctokit(installationId);
+
+    return octokit.request(
+      'POST /repos/{owner}/{repo}/pulls/{pull_number}/reviews',
+      {
+        owner,
+        repo,
+        pull_number: pullNumber,
+        commit_id: commitId,
+        event: 'COMMENT',
+        comments: comments.map((comment) => ({
+          path: comment.path,
+          body: comment.body,
+          line: comment.line,
+          side: 'RIGHT',
+          ...(comment.startLine !== undefined
+            ? {
+                start_line: comment.startLine,
+                start_side: 'RIGHT',
+              }
+            : {}),
+        })),
+      },
+    );
   }
 }
