@@ -5,9 +5,11 @@ import type { Request } from 'express';
 import { WebhooksController } from './webhooks.controller.js';
 import { WebhooksService } from './webhooks.service.js';
 import { GithubService } from '../github/github.service.js';
+import { ReviewOrchestratorService } from '../review/review-orchestrator/review-orchestrator.service.js';
 
 describe('WebhooksController', () => {
   let controller: WebhooksController;
+
   let webhooksService: {
     verifySignature: ReturnType<typeof vi.fn>;
     isSupportedPullRequestEvent: ReturnType<typeof vi.fn>;
@@ -19,6 +21,68 @@ describe('WebhooksController', () => {
     getPullRequestFiles: vi.fn(),
   };
 
+  const reviewOrchestratorMock = {
+    prepareReview: vi.fn(),
+  };
+
+  const pullRequest = {
+    number: 1,
+    title: 'Add authentication',
+    body: 'Adds JWT authentication.',
+    state: 'open',
+    html_url:
+      'https://github.com/work-prasad/enterprise-workflow-platform/pull/1',
+  };
+
+  const rawChangedFiles = [
+    {
+      filename: 'src/auth/auth.service.ts',
+      status: 'modified',
+      additions: 5,
+      deletions: 2,
+      changes: 7,
+      patch: '@@ -1,2 +1,5 @@',
+    },
+  ];
+
+  const preparedContext = {
+    instructions: 'Review instructions',
+    rules: [],
+    outputSchema: {},
+    pullRequest: {
+      repository: 'work-prasad/enterprise-workflow-platform',
+      pullNumber: 1,
+      title: 'Add authentication',
+      description: 'Adds JWT authentication.',
+    },
+    changedFiles: rawChangedFiles,
+  };
+
+  const validPayload = {
+    action: 'opened',
+    installation: {
+      id: 123,
+    },
+    repository: {
+      name: 'enterprise-workflow-platform',
+      owner: {
+        login: 'work-prasad',
+      },
+    },
+    pull_request: {
+      number: 1,
+    },
+  };
+
+  const createRequest = (
+    body: unknown = validPayload,
+    rawBody: Buffer | undefined = Buffer.from('test-payload'),
+  ): RawBodyRequest<Request> =>
+    ({
+      body,
+      rawBody,
+    }) as RawBodyRequest<Request>;
+
   beforeEach(async () => {
     vi.clearAllMocks();
 
@@ -26,6 +90,10 @@ describe('WebhooksController', () => {
       verifySignature: vi.fn(),
       isSupportedPullRequestEvent: vi.fn().mockReturnValue(true),
     };
+
+    githubServiceMock.getPullRequest.mockResolvedValue(pullRequest);
+    githubServiceMock.getPullRequestFiles.mockResolvedValue(rawChangedFiles);
+    reviewOrchestratorMock.prepareReview.mockResolvedValue(preparedContext);
 
     const module: TestingModule = await Test.createTestingModule({
       controllers: [WebhooksController],
@@ -38,85 +106,71 @@ describe('WebhooksController', () => {
           provide: GithubService,
           useValue: githubServiceMock,
         },
+        {
+          provide: ReviewOrchestratorService,
+          useValue: reviewOrchestratorMock,
+        },
       ],
     }).compile();
 
     controller = module.get<WebhooksController>(WebhooksController);
   });
 
-  it('should acknowledge a valid GitHub webhook with installation ID', async () => {
-    const rawBody = Buffer.from('{"action":"opened"}');
+  it('should be defined', () => {
+    expect(controller).toBeDefined();
+  });
 
-    const request = {
-      rawBody,
-      body: {
-        action: 'opened',
-        installation: {
-          id: 186143503,
-        },
-        repository: {
-          name: 'enterprise-workflow-platform',
-          owner: {
-            login: 'work-prasad',
-          },
-        },
-        pull_request: {
-          number: 1,
-        },
-      },
-    } as RawBodyRequest<Request>;
-
-    const mockPullRequest = {
-      number: 1,
-      title: 'Test pull request',
-      state: 'open',
-      html_url:
-        'https://github.com/work-prasad/enterprise-workflow-platform/pull/1',
-    };
-
-    const mockChangedFiles = [
-      {
-        filename: 'src/app.service.ts',
-        status: 'modified',
-        additions: 5,
-        deletions: 2,
-        changes: 7,
-        patch: '@@ -1,2 +1,5 @@',
-      },
-    ];
-
-    githubServiceMock.getInstallationOctokit.mockResolvedValue({});
-    githubServiceMock.getPullRequest.mockResolvedValue(mockPullRequest);
-    githubServiceMock.getPullRequestFiles.mockResolvedValue(mockChangedFiles);
-
+  it('should acknowledge a valid GitHub webhook and prepare review context', async () => {
     const result = await controller.handleGitHubWebhook(
-      request,
-      'sha256=valid-signature',
+      createRequest(),
+      'valid-signature',
       'pull_request',
     );
 
-    expect(webhooksService.verifySignature).toHaveBeenCalledWith(
-      rawBody,
-      'sha256=valid-signature',
+    expect(webhooksService.verifySignature).toHaveBeenCalledOnce();
+
+    expect(githubServiceMock.getPullRequest).toHaveBeenCalledWith(
+      123,
+      'work-prasad',
+      'enterprise-workflow-platform',
+      1,
+    );
+
+    expect(githubServiceMock.getPullRequestFiles).toHaveBeenCalledWith(
+      123,
+      'work-prasad',
+      'enterprise-workflow-platform',
+      1,
+    );
+
+    expect(reviewOrchestratorMock.prepareReview).toHaveBeenCalledWith(
+      {
+        repository: 'work-prasad/enterprise-workflow-platform',
+        pullNumber: 1,
+        title: 'Add authentication',
+        description: 'Adds JWT authentication.',
+      },
+      rawChangedFiles,
     );
 
     expect(result).toEqual({
       received: true,
       event: 'pull_request',
       processed: true,
-      installationId: 186143503,
+      installationId: 123,
       installationAuthenticated: true,
       pullRequest: {
         number: 1,
-        title: 'Test pull request',
+        title: 'Add authentication',
         state: 'open',
-        htmlUrl:
-          'https://github.com/work-prasad/enterprise-workflow-platform/pull/1',
+        htmlUrl: pullRequest.html_url,
       },
+      reviewContextPrepared: true,
       changedFileCount: 1,
+      reviewableFileCount: 1,
       changedFiles: [
         {
-          filename: 'src/app.service.ts',
+          filename: 'src/auth/auth.service.ts',
           status: 'modified',
           additions: 5,
           deletions: 2,
@@ -125,62 +179,53 @@ describe('WebhooksController', () => {
         },
       ],
     });
-
-    expect(githubServiceMock.getPullRequest).toHaveBeenCalledWith(
-      186143503,
-      'work-prasad',
-      'enterprise-workflow-platform',
-      1,
-    );
-
-    expect(githubServiceMock.getPullRequestFiles).toHaveBeenCalledWith(
-      186143503,
-      'work-prasad',
-      'enterprise-workflow-platform',
-      1,
-    );
   });
 
   it('should reject a pull request webhook without installation ID', async () => {
-    const request = {
-      rawBody: Buffer.from('{"action":"opened"}'),
-      body: {
-        action: 'opened',
-      },
-    } as RawBodyRequest<Request>;
+    const payload = {
+      ...validPayload,
+      installation: undefined,
+    };
 
     await expect(
       controller.handleGitHubWebhook(
-        request,
-        'sha256=valid-signature',
+        createRequest(payload),
+        'valid-signature',
         'pull_request',
       ),
     ).rejects.toThrow(BadRequestException);
 
-    expect(githubServiceMock.getInstallationOctokit).not.toHaveBeenCalled();
+    expect(githubServiceMock.getPullRequest).not.toHaveBeenCalled();
+    expect(reviewOrchestratorMock.prepareReview).not.toHaveBeenCalled();
   });
 
   it('should reject a webhook when the signature is invalid', async () => {
     webhooksService.verifySignature.mockImplementation(() => {
-      throw new UnauthorizedException('Invalid webhook signature');
+      throw new UnauthorizedException();
     });
 
-    const request = {
-      rawBody: Buffer.from('{"action":"opened"}'),
-    } as RawBodyRequest<Request>;
-
     await expect(
-      controller.handleGitHubWebhook(request, 'sha256=invalid', 'pull_request'),
+      controller.handleGitHubWebhook(
+        createRequest(),
+        'invalid-signature',
+        'pull_request',
+      ),
     ).rejects.toThrow(UnauthorizedException);
+
+    expect(githubServiceMock.getPullRequest).not.toHaveBeenCalled();
+    expect(reviewOrchestratorMock.prepareReview).not.toHaveBeenCalled();
   });
 
   it('should reject requests without a raw body', async () => {
-    const request = {} as RawBodyRequest<Request>;
+    const request = {
+      body: validPayload,
+      rawBody: undefined,
+    } as RawBodyRequest<Request>;
 
     await expect(
       controller.handleGitHubWebhook(
         request,
-        'sha256=valid-signature',
+        'valid-signature',
         'pull_request',
       ),
     ).rejects.toThrow(BadRequestException);
@@ -191,30 +236,37 @@ describe('WebhooksController', () => {
   it('should acknowledge but not process unsupported events', async () => {
     webhooksService.isSupportedPullRequestEvent.mockReturnValue(false);
 
-    const request = {
-      rawBody: Buffer.from('{"action":"opened"}'),
-      body: {
-        action: 'opened',
-      },
-    } as RawBodyRequest<Request>;
-
     const result = await controller.handleGitHubWebhook(
-      request,
-      'sha256=valid-signature',
+      createRequest(),
+      'valid-signature',
       'issues',
     );
 
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       received: true,
       event: 'issues',
       processed: false,
-      installationId: null,
+      installationId: 123,
       installationAuthenticated: false,
       pullRequest: null,
+      reviewContextPrepared: false,
       changedFileCount: 0,
-      changedFiles: null,
+      reviewableFileCount: 0,
+      changedFiles: [],
     });
 
-    expect(githubServiceMock.getInstallationOctokit).not.toHaveBeenCalled();
+    expect(githubServiceMock.getPullRequest).not.toHaveBeenCalled();
+    expect(reviewOrchestratorMock.prepareReview).not.toHaveBeenCalled();
+  });
+
+  it('should not expose patches or review instructions in the response', async () => {
+    const result = await controller.handleGitHubWebhook(
+      createRequest(),
+      'valid-signature',
+      'pull_request',
+    );
+
+    expect(JSON.stringify(result)).not.toContain('Review instructions');
+    expect(JSON.stringify(result)).not.toContain('@@ -1,2 +1,5 @@');
   });
 });
